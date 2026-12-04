@@ -33,7 +33,8 @@ Tick **Open at login** in the popup to start it automatically.
 - "Weekly N% by model / by project" splits the used weekly limit by model + effort and by project folder.
   These are estimates from local Claude Code transcripts (`~/.claude/projects`): tokens weighted by API price,
   with the Fable total rescaled to the real share the API reports. Usage on claude.ai or other machines is not counted.
-  Only sessions of the logged-in account count, by the organization in their `session-owner` line. Bedrock requests are skipped.
+  Only requests of the logged-in account count. Each request belongs to the account whose login sent it.
+  Claude Code writes that account in the transcript at session start and after each `/login`. Bedrock requests are skipped.
 - The endpoint is undocumented. Anthropic can change it without notice.
 - Claude Code renews its token only while it runs. A token lasts about 8 hours.
   If the popup says that the login expired, run `claude` once.

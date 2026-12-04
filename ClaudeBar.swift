@@ -119,7 +119,7 @@ func todayBase(current w: Double, savedDay: Double, savedBase: Double, today: Do
 
 struct Slice: Identifiable { let name: String; let pct: Double; var id: String { name } }
 struct Breakdown { var models: [Slice] = []; var projects: [Slice] = [] }
-struct Entry { let ts: String; let model: String; let effort: String?; let cost: Double }
+struct Entry { let ts: String; let model: String; let effort: String?; let cost: Double; let org: String? }
 
 // $ per MTok (input, output, cache read). Cache writes cost 1.25x input (5 min) or 2x input (1 hour).
 // ponytail: API list prices stand in for the plan-limit formula, which isn't public, so shares are estimates.
@@ -160,19 +160,25 @@ final class Transcripts: @unchecked Sendable {
     private var cache: [String: (mtime: Date, cwd: String?, owner: String?, entries: [String: Entry])] = [:]
     private static let needle = Data(#""type":"assistant""#.utf8)
     private static let ownerNeedle = Data(#""session-owner""#.utf8)
+    private static let credNeedle = Data(#""credential_org""#.utf8)
 
     private static func num(_ d: [String: Any], _ k: String) -> Double { (d[k] as? NSNumber)?.doubleValue ?? 0 }
 
-    // owner = organization of the logged-in account, from the session's "session-owner" lines.
-    // ponytail: one owner per file (the last one); a /login to another account mid-session is not split.
+    // Each request's org is the account whose login sent it: the last "credential_org" attachment before it.
+    // Claude Code writes one at session start and after each /login. Older sessions have only "session-owner"
+    // lines, which name the account that started the session and do not change with /login.
+    // owner = fallback org for requests before any credential_org line, and for subagent files.
     static func parse(_ url: URL) -> (cwd: String?, owner: String?, entries: [String: Entry]) {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return (nil, nil, [:]) }
-        var cwd: String?, owner: String?
+        var cwd: String?, owner: String?, cred: String?
         var out: [String: Entry] = [:]
         for line in data.split(separator: 0x0A)
-        where line.range(of: needle) != nil || line.range(of: ownerNeedle) != nil {
+        where line.range(of: needle) != nil || line.range(of: ownerNeedle) != nil || line.range(of: credNeedle) != nil {
             guard let d = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
             if d["type"] as? String == "session-owner" { owner = (d["organizationUuid"] as? String) ?? owner; continue }
+            if let a = d["attachment"] as? [String: Any], a["type"] as? String == "credential_org" {
+                cred = (a["organizationUuid"] as? String) ?? cred; continue
+            }
             guard d["type"] as? String == "assistant",
                   let ts = d["timestamp"] as? String,
                   let m = d["message"] as? [String: Any],
@@ -191,9 +197,9 @@ final class Transcripts: @unchecked Sendable {
             if u["speed"] as? String == "fast" { cost *= 2 }
             // A streamed message is logged several times under one id; the last line has the final token counts.
             let id = (m["id"] as? String) ?? (d["requestId"] as? String) ?? (d["uuid"] as? String) ?? ts
-            out[id] = Entry(ts: ts, model: model, effort: d["effort"] as? String, cost: cost)
+            out[id] = Entry(ts: ts, model: model, effort: d["effort"] as? String, cost: cost, org: cred)
         }
-        return (cwd, owner, out)
+        return (cwd, owner ?? cred, out)
     }
 
     // Usage since `start` by the account whose organization uuid is `org` (nil: every account). The filter keeps
@@ -226,7 +232,9 @@ final class Transcripts: @unchecked Sendable {
                 cache[key] = (f.mtime, p.cwd, p.owner, p.entries)
             }
             guard let c = cache[key] else { continue }
-            // Subagent transcripts (<project>/<session>/subagents/*.jsonl) have no owner line: use the session's.
+            // Subagent transcripts (<project>/<session>/subagents/*.jsonl) have no org lines: use the session's.
+            // ponytail: a subagent gets the session's fallback org, not the org at its own time; a /login while
+            // subagents run can put their usage under the other account.
             var owner = c.owner
             var dir = f.url.deletingLastPathComponent()
             while owner == nil, dir.path.count > f.root.path.count {
@@ -234,10 +242,11 @@ final class Transcripts: @unchecked Sendable {
                 dir = dir.deletingLastPathComponent()
             }
             owners[key] = owner
-            guard org == nil || owner == org else { continue }
             let proj = f.root.appendingPathComponent(String(key.dropFirst(f.root.path.count + 1).split(separator: "/").first ?? "?")).path
             if names[proj] == nil, let cwd = c.cwd { names[proj] = (cwd as NSString).lastPathComponent }
-            for (id, e) in c.entries where e.ts.prefix(19) >= startStr { merged[id] = (e, proj) }
+            for (id, e) in c.entries where e.ts.prefix(19) >= startStr && (org == nil || (e.org ?? owner) == org) {
+                merged[id] = (e, proj)
+            }
         }
         // Rescale the scoped model (e.g. Fable) so its total share matches what the API reports.
         let scoped = calibrate?.name.lowercased()
