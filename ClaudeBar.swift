@@ -282,6 +282,7 @@ struct Account {
 @MainActor
 final class Model: ObservableObject {
     @Published var account = Account()
+    @Published var loading = false
     private let transcripts = Transcripts()
     // Keyed by access token, so a token that Claude Code renewed gets a call at once.
     private var blocked: [String: Date] = [:]  // token -> end of its HTTP 429 wait
@@ -307,6 +308,9 @@ final class Model: ObservableObject {
     }
 
     func refresh() async {
+        // One refresh at a time, so a click during the timed refresh does not send a second usage call.
+        guard !loading else { return }
+        loading = true; defer { loading = false }
         let org = loggedInOrg()
         // Keep the last numbers on screen when this refresh fails, but not after a /login to another account.
         var a = account.org == org ? account : Account()
@@ -432,10 +436,14 @@ struct Panel: View {
             AccountView(a: m.account)
             Divider()
             HStack {
-                Text(m.account.updated.map { "Updated " + $0.formatted(date: .omitted, time: .shortened) } ?? "Loading…")
+                Text(m.loading ? "Updating…" : m.account.updated.map { "Updated " + $0.formatted(date: .omitted, time: .shortened) } ?? "Loading…")
                     .font(.caption).foregroundStyle(.secondary)
-                Button { Task { await m.refresh() } } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.borderless)
+                if m.loading {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button { Task { await m.refresh() } } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.borderless)
+                }
                 Spacer()
                 Toggle("Open at login", isOn: $m.atLogin)
                     .toggleStyle(.checkbox).font(.caption)
